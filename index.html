@@ -1,0 +1,1991 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Kasir & Pembukuan Laundry</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body {
+      background-color: #020617;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    @media print {
+      body * {
+        visibility: hidden;
+      }
+      #printable-receipt-area,
+      #printable-receipt-area * {
+        visibility: visible;
+      }
+      #printable-receipt-area {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        background: #ffffff !important;
+        color: #000000 !important;
+        box-shadow: none !important;
+        border: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    const DEFAULT_SERVICES = [
+      { id: "komplit", name: "Cuci Komplit", price: 7000, unit: "kg" },
+      { id: "kering", name: "Cuci Kering", price: 5000, unit: "kg" },
+      { id: "setrika", name: "Setrika Saja", price: 5000, unit: "kg" },
+      { id: "express", name: "Express 1 Hari", price: 12000, unit: "kg" },
+      { id: "satuan", name: "Bed Cover / Satuan", price: 25000, unit: "pcs" },
+    ];
+
+    const DEFAULT_RECEIPT_SETTINGS = {
+      storeName: "KASIR & LAUNDRY BERSIH",
+      storeAddress: "Jl. Raya Utama No. 12 • WA: 0812-3456-7890",
+      footerNote: "Terima kasih atas kepercayaan Anda. Barang tidak diambil > 30 hari di luar tanggung jawab kami.",
+      paperWidth: "58mm",
+    };
+
+    const STORAGE_ORDERS_KEY = "laundry_app_orders_v3";
+    const STORAGE_SERVICES_KEY = "laundry_app_services_v3";
+    const STORAGE_RECEIPT_KEY = "laundry_app_receipt_v3";
+
+    function formatRupiah(amount) {
+      return new Intl.NumberFormat("id-ID", {
+        style: "currency",
+        currency: "IDR",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 0,
+      }).format(amount || 0);
+    }
+
+    function wrapTextLines(text, maxChars) {
+      if (!text) return [""];
+      const words = String(text).split(/\s+/);
+      const lines = [];
+      let current = "";
+      words.forEach((w) => {
+        if (!current) {
+          current = w;
+        } else if ((current + " " + w).length <= maxChars) {
+          current += " " + w;
+        } else {
+          lines.push(current);
+          current = w;
+        }
+      });
+      if (current) lines.push(current);
+      return lines;
+    }
+
+    function LaundryApp() {
+      const [activeTab, setActiveTab] = useState("kasir");
+      const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+      const [services, setServices] = useState(() => {
+        try {
+          const saved = localStorage.getItem(STORAGE_SERVICES_KEY);
+          return saved ? JSON.parse(saved) : DEFAULT_SERVICES;
+        } catch {
+          return DEFAULT_SERVICES;
+        }
+      });
+
+      const [orders, setOrders] = useState(() => {
+        try {
+          const saved = localStorage.getItem(STORAGE_ORDERS_KEY);
+          return saved ? JSON.parse(saved) : [];
+        } catch {
+          return [];
+        }
+      });
+
+      const [receiptSettings, setReceiptSettings] = useState(() => {
+        try {
+          const saved = localStorage.getItem(STORAGE_RECEIPT_KEY);
+          return saved ? JSON.parse(saved) : DEFAULT_RECEIPT_SETTINGS;
+        } catch {
+          return DEFAULT_RECEIPT_SETTINGS;
+        }
+      });
+
+      const [customerName, setCustomerName] = useState("");
+      const [phone, setPhone] = useState("");
+      const [selectedServiceIds, setSelectedServiceIds] = useState([DEFAULT_SERVICES[0].id]);
+      const [unitPrice, setUnitPrice] = useState(DEFAULT_SERVICES[0].price);
+      const [quantity, setQuantity] = useState(1);
+      const [isPaidInitial, setIsPaidInitial] = useState(false);
+
+      const [searchQuery, setSearchQuery] = useState("");
+      const [filterStatus, setFilterStatus] = useState("all");
+
+      const [sortField, setSortField] = useState("createdAt");
+      const [sortDir, setSortDir] = useState("desc");
+      const [tableFilterPay, setTableFilterPay] = useState("all");
+      const [tableFilterWash, setTableFilterWash] = useState("all");
+
+      const [isServiceModalOpen, setIsServiceModalOpen] = useState(false);
+      const [newServiceName, setNewServiceName] = useState("");
+      const [newServicePrice, setNewServicePrice] = useState("");
+      const [newServiceUnit, setNewServiceUnit] = useState("kg");
+
+      const [editingOrder, setEditingOrder] = useState(null);
+
+      const [printTarget, setPrintTarget] = useState({ type: "all", orderId: null });
+      const [btStatus, setBtStatus] = useState("");
+      const receiptCardRef = useRef(null);
+
+      useEffect(() => {
+        localStorage.setItem(STORAGE_SERVICES_KEY, JSON.stringify(services));
+      }, [services]);
+
+      useEffect(() => {
+        localStorage.setItem(STORAGE_ORDERS_KEY, JSON.stringify(orders));
+      }, [orders]);
+
+      useEffect(() => {
+        localStorage.setItem(STORAGE_RECEIPT_KEY, JSON.stringify(receiptSettings));
+      }, [receiptSettings]);
+
+      const selectedServicesList = useMemo(
+        () => services.filter((s) => selectedServiceIds.includes(s.id)),
+        [services, selectedServiceIds]
+      );
+
+      useEffect(() => {
+        const sum = selectedServicesList.reduce((acc, s) => acc + (Number(s.price) || 0), 0);
+        setUnitPrice(sum);
+      }, [selectedServicesList]);
+
+      const activeUnitLabel = useMemo(() => {
+        if (selectedServicesList.length === 0) return "kg";
+        const units = [...new Set(selectedServicesList.map((s) => s.unit))];
+        return units.join("/");
+      }, [selectedServicesList]);
+
+      const totalPrice = useMemo(() => {
+        return Math.round((Number(unitPrice) || 0) * (Number(quantity) || 0));
+      }, [unitPrice, quantity]);
+
+      const stats = useMemo(() => {
+        let revenue = 0;
+        let unpaid = 0;
+        let inProgress = 0;
+        orders.forEach((o) => {
+          if (o.isPaid) revenue += o.total;
+          else unpaid += o.total;
+          if (!o.isDone) inProgress += 1;
+        });
+        return { revenue, unpaid, inProgress, totalAll: revenue + unpaid };
+      }, [orders]);
+
+      const filteredOrders = useMemo(() => {
+        return orders.filter((o) => {
+          const matchSearch =
+            o.customerName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            (o.phone && o.phone.includes(searchQuery));
+          if (!matchSearch) return false;
+          if (filterStatus === "unpaid") return !o.isPaid;
+          if (filterStatus === "processing") return !o.isDone;
+          if (filterStatus === "ready") return o.isDone && !o.isPickedUp;
+          if (filterStatus === "pickedup") return o.isPickedUp;
+          return true;
+        });
+      }, [orders, searchQuery, filterStatus]);
+
+      const sortedTableOrders = useMemo(() => {
+        const filtered = orders.filter((o) => {
+          if (tableFilterPay === "paid" && !o.isPaid) return false;
+          if (tableFilterPay === "unpaid" && o.isPaid) return false;
+          if (tableFilterWash === "done" && !o.isDone) return false;
+          if (tableFilterWash === "process" && o.isDone) return false;
+          return true;
+        });
+
+        return [...filtered].sort((a, b) => {
+          let valA, valB;
+          switch (sortField) {
+            case "customerName":
+              valA = a.customerName.toLowerCase();
+              valB = b.customerName.toLowerCase();
+              break;
+            case "serviceName":
+              valA = a.serviceName.toLowerCase();
+              valB = b.serviceName.toLowerCase();
+              break;
+            case "quantity":
+              valA = Number(a.quantity) || 0;
+              valB = Number(b.quantity) || 0;
+              break;
+            case "total":
+              valA = Number(a.total) || 0;
+              valB = Number(b.total) || 0;
+              break;
+            case "isPaid":
+              valA = a.isPaid ? 1 : 0;
+              valB = b.isPaid ? 1 : 0;
+              break;
+            case "isDone":
+              valA = a.isDone ? 1 : 0;
+              valB = b.isDone ? 1 : 0;
+              break;
+            case "isPickedUp":
+              valA = a.isPickedUp ? 1 : 0;
+              valB = b.isPickedUp ? 1 : 0;
+              break;
+            default:
+              valA = Number(a.timestamp || a.id) || 0;
+              valB = Number(b.timestamp || b.id) || 0;
+          }
+          if (valA < valB) return sortDir === "asc" ? -1 : 1;
+          if (valA > valB) return sortDir === "asc" ? 1 : -1;
+          return 0;
+        });
+      }, [orders, sortField, sortDir, tableFilterPay, tableFilterWash]);
+
+      const handleSortHeader = (field) => {
+        if (sortField === field) {
+          setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+        } else {
+          setSortField(field);
+          setSortDir("asc");
+        }
+      };
+
+      const toggleSelectService = (id) => {
+        setSelectedServiceIds((prev) => {
+          if (prev.includes(id)) {
+            if (prev.length === 1) return prev;
+            return prev.filter((item) => item !== id);
+          }
+          return [...prev, id];
+        });
+      };
+
+      const handleAddOrder = (e) => {
+        e.preventDefault();
+        if (!customerName.trim() || selectedServicesList.length === 0 || Number(quantity) <= 0) return;
+
+        const combinedServiceName = selectedServicesList.map((s) => s.name).join(" + ");
+        const now = Date.now();
+        const newOrder = {
+          id: now.toString(),
+          timestamp: now,
+          customerName: customerName.trim(),
+          phone: phone.trim(),
+          serviceIds: [...selectedServiceIds],
+          serviceName: combinedServiceName,
+          unit: activeUnitLabel,
+          unitPrice: Number(unitPrice) || 0,
+          quantity: Number(quantity) || 0,
+          total: totalPrice,
+          isPaid: isPaidInitial,
+          isDone: false,
+          isPickedUp: false,
+          createdAt: new Date().toLocaleString("id-ID", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        };
+
+        setOrders([newOrder, ...orders]);
+        setCustomerName("");
+        setPhone("");
+        setQuantity(1);
+        setIsPaidInitial(false);
+      };
+
+      const togglePaid = (id) => {
+        setOrders((prev) =>
+          prev.map((o) => {
+            if (o.id !== id) return o;
+            const nextPaid = !o.isPaid;
+            return {
+              ...o,
+              isPaid: nextPaid,
+              isDone: nextPaid ? o.isDone : false,
+              isPickedUp: nextPaid ? o.isPickedUp : false,
+            };
+          })
+        );
+      };
+
+      const toggleDone = (id) => {
+        setOrders((prev) =>
+          prev.map((o) => {
+            if (o.id !== id || !o.isPaid) return o;
+            const nextDone = !o.isDone;
+            return {
+              ...o,
+              isDone: nextDone,
+              isPickedUp: nextDone ? o.isPickedUp : false,
+            };
+          })
+        );
+      };
+
+      const togglePickedUp = (id) => {
+        setOrders((prev) =>
+          prev.map((o) => {
+            if (o.id !== id || !o.isPaid || !o.isDone) return o;
+            return { ...o, isPickedUp: !o.isPickedUp };
+          })
+        );
+      };
+
+      const deleteOrder = (id) => {
+        if (window.confirm("Hapus catatan laundry ini?")) {
+          setOrders((prev) => prev.filter((o) => o.id !== id));
+        }
+      };
+
+      const openEditOrderModal = (order) => {
+        setEditingOrder({
+          ...order,
+          serviceIds: order.serviceIds || [],
+        });
+      };
+
+      const toggleEditOrderService = (srv) => {
+        setEditingOrder((prev) => {
+          if (!prev) return prev;
+          const exists = prev.serviceIds.includes(srv.id);
+          const nextIds = exists
+            ? prev.serviceIds.filter((id) => id !== srv.id)
+            : [...prev.serviceIds, srv.id];
+          const matched = services.filter((s) => nextIds.includes(s.id));
+          if (matched.length > 0) {
+            const nextName = matched.map((s) => s.name).join(" + ");
+            const nextUnitPrice = matched.reduce((acc, s) => acc + (Number(s.price) || 0), 0);
+            const nextUnit = [...new Set(matched.map((s) => s.unit))].join("/");
+            return {
+              ...prev,
+              serviceIds: nextIds,
+              serviceName: nextName,
+              unitPrice: nextUnitPrice,
+              unit: nextUnit,
+              total: Math.round(nextUnitPrice * (Number(prev.quantity) || 0)),
+            };
+          }
+          return { ...prev, serviceIds: nextIds };
+        });
+      };
+
+      const saveEditedOrder = (e) => {
+        e.preventDefault();
+        if (!editingOrder || !editingOrder.customerName.trim()) return;
+        const finalTotal = Math.round(
+          (Number(editingOrder.unitPrice) || 0) * (Number(editingOrder.quantity) || 0)
+        );
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === editingOrder.id
+              ? {
+                  ...editingOrder,
+                  customerName: editingOrder.customerName.trim(),
+                  phone: editingOrder.phone.trim(),
+                  unitPrice: Number(editingOrder.unitPrice) || 0,
+                  quantity: Number(editingOrder.quantity) || 0,
+                  total: finalTotal,
+                  isDone: editingOrder.isPaid ? editingOrder.isDone : false,
+                  isPickedUp: editingOrder.isPaid && editingOrder.isDone ? editingOrder.isPickedUp : false,
+                }
+              : o
+          )
+        );
+        setEditingOrder(null);
+      };
+
+      const handleUpdateService = (id, field, value) => {
+        setServices((prev) =>
+          prev.map((s) =>
+            s.id === id ? { ...s, [field]: field === "price" ? Number(value) || 0 : value } : s
+          )
+        );
+      };
+
+      const handleAddService = (e) => {
+        e.preventDefault();
+        if (!newServiceName.trim() || Number(newServicePrice) <= 0) return;
+        const created = {
+          id: "srv_" + Date.now(),
+          name: newServiceName.trim(),
+          price: Number(newServicePrice),
+          unit: newServiceUnit,
+        };
+        setServices([...services, created]);
+        setNewServiceName("");
+        setNewServicePrice("");
+        setNewServiceUnit("kg");
+      };
+
+      const handleDeleteService = (id) => {
+        if (services.length <= 1) {
+          alert("Minimal harus tersisa 1 jenis layanan.");
+          return;
+        }
+        const updated = services.filter((s) => s.id !== id);
+        setServices(updated);
+        setSelectedServiceIds((prev) => {
+          const filtered = prev.filter((item) => item !== id);
+          return filtered.length > 0 ? filtered : [updated[0].id];
+        });
+      };
+
+      const handleResetServices = () => {
+        if (window.confirm("Kembalikan daftar layanan ke pengaturan awal?")) {
+          setServices(DEFAULT_SERVICES);
+          setSelectedServiceIds([DEFAULT_SERVICES[0].id]);
+        }
+      };
+
+      const handleExportExcel = () => {
+        if (sortedTableOrders.length === 0) {
+          alert("Belum ada data pembukuan untuk di-export.");
+          return;
+        }
+
+        const escapeHtml = (str) =>
+          String(str ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+
+        const rowsHtml = sortedTableOrders
+          .map(
+            (o, idx) => `
+            <tr>
+              <td style="text-align:center;">${idx + 1}</td>
+              <td>${escapeHtml(o.createdAt)}</td>
+              <td>${escapeHtml(o.customerName)}</td>
+              <td>${escapeHtml(o.phone || "-")}</td>
+              <td>${escapeHtml(o.serviceName)}</td>
+              <td style="text-align:right;">${o.quantity} ${escapeHtml(o.unit)}</td>
+              <td style="text-align:right;">${o.unitPrice}</td>
+              <td style="text-align:right;font-weight:bold;">${o.total}</td>
+              <td style="text-align:center;">${o.isPaid ? "Lunas" : "Belum Bayar"}</td>
+              <td style="text-align:center;">${o.isDone ? "Selesai" : "Proses"}</td>
+              <td style="text-align:center;">${o.isPickedUp ? "Sudah Diambil" : "Belum Diambil"}</td>
+            </tr>`
+          )
+          .join("");
+
+        const excelHtml = `
+          <html xmlns:o="urn:schemas-microsoft-com:office:office"
+                xmlns:x="urn:schemas-microsoft-com:office:excel"
+                xmlns="http://www.w3.org/TR/REC-html40">
+          <head>
+            <meta charset="UTF-8" />
+            <style>
+              table { border-collapse: collapse; width: 100%; font-family: Arial, sans-serif; font-size: 12px; }
+              th, td { border: 1px solid #94a3b8; padding: 6px 8px; }
+              th { background-color: #0f172a; color: #ffffff; font-weight: bold; }
+              .summary { background-color: #f1f5f9; font-weight: bold; }
+            </style>
+          </head>
+          <body>
+            <h3>Laporan Pembukuan Laundry - ${escapeHtml(receiptSettings.storeName)}</h3>
+            <table>
+              <thead>
+                <tr>
+                  <th>No</th>
+                  <th>Tanggal Masuk</th>
+                  <th>Nama Pelanggan</th>
+                  <th>No. HP</th>
+                  <th>Jenis Layanan</th>
+                  <th>Berat/Jumlah</th>
+                  <th>Harga Satuan (Rp)</th>
+                  <th>Total (Rp)</th>
+                  <th>Pembayaran</th>
+                  <th>Status Cuci</th>
+                  <th>Pengambilan</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rowsHtml}
+                <tr class="summary">
+                  <td colspan="7" style="text-align:right;">Total Omzet Lunas (Rp)</td>
+                  <td style="text-align:right;">${stats.revenue}</td>
+                  <td colspan="3"></td>
+                </tr>
+                <tr class="summary">
+                  <td colspan="7" style="text-align:right;">Total Belum Bayar (Rp)</td>
+                  <td style="text-align:right;">${stats.unpaid}</td>
+                  <td colspan="3"></td>
+                </tr>
+              </tbody>
+            </table>
+          </body>
+          </html>
+        `;
+
+        const blob = new Blob(["\ufeff", excelHtml], {
+          type: "application/vnd.ms-excel;charset=utf-8;",
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        const dateStamp = new Date().toISOString().slice(0, 10);
+        link.href = url;
+        link.download = `Pembukuan-Laundry-${dateStamp}.xls`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      };
+
+      const triggerPrintSingle = (orderId) => {
+        setPrintTarget({ type: "single", orderId });
+        setActiveTab("cetak");
+        setMobileMenuOpen(false);
+      };
+
+      const triggerPrintAll = () => {
+        setPrintTarget({ type: "all", orderId: null });
+        setActiveTab("cetak");
+        setMobileMenuOpen(false);
+      };
+
+      const activePrintOrder = useMemo(() => {
+        if (printTarget.type !== "single") return null;
+        return orders.find((o) => o.id === printTarget.orderId) || orders[0] || null;
+      }, [printTarget, orders]);
+
+      const handleDownloadReceiptPng = () => {
+        const canvas = document.createElement("canvas");
+        const width = receiptSettings.paperWidth === "80mm" ? 540 : 400;
+        const maxChars = receiptSettings.paperWidth === "80mm" ? 42 : 30;
+        const lines = [];
+
+        wrapTextLines(receiptSettings.storeName.toUpperCase(), maxChars).forEach((l) =>
+          lines.push({ text: l, bold: true, align: "center" })
+        );
+        wrapTextLines(receiptSettings.storeAddress, maxChars).forEach((l) =>
+          lines.push({ text: l, align: "center" })
+        );
+        lines.push({ text: "-".repeat(maxChars), align: "center" });
+
+        if (printTarget.type === "single" && activePrintOrder) {
+          lines.push({ text: `Tgl   : ${activePrintOrder.createdAt}` });
+          wrapTextLines(`Nama  : ${activePrintOrder.customerName}`, maxChars).forEach((l) =>
+            lines.push({ text: l })
+          );
+          if (activePrintOrder.phone) lines.push({ text: `HP    : ${activePrintOrder.phone}` });
+          lines.push({ text: "-".repeat(maxChars), align: "center" });
+          wrapTextLines(activePrintOrder.serviceName, maxChars).forEach((l) =>
+            lines.push({ text: l, bold: true })
+          );
+          lines.push({
+            text: `${activePrintOrder.quantity} ${activePrintOrder.unit} x ${formatRupiah(
+              activePrintOrder.unitPrice
+            )}`,
+          });
+          lines.push({ text: `TOTAL : ${formatRupiah(activePrintOrder.total)}`, bold: true });
+          lines.push({ text: `Bayar : ${activePrintOrder.isPaid ? "LUNAS" : "BELUM BAYAR"}` });
+          lines.push({ text: `Cuci  : ${activePrintOrder.isDone ? "Selesai" : "Proses"}` });
+          lines.push({
+            text: `Ambil : ${activePrintOrder.isPickedUp ? "Sudah Diambil" : "Belum Diambil"}`,
+          });
+        } else {
+          lines.push({ text: "REKAP TABEL PEMBUKUAN", bold: true, align: "center" });
+          lines.push({ text: `Total Order: ${sortedTableOrders.length}`, align: "center" });
+          lines.push({ text: "-".repeat(maxChars), align: "center" });
+          sortedTableOrders.forEach((o, i) => {
+            wrapTextLines(`${i + 1}. ${o.customerName} (${formatRupiah(o.total)})`, maxChars).forEach(
+              (l) => lines.push({ text: l, bold: true })
+            );
+            wrapTextLines(
+              `${o.serviceName} (${o.quantity}${o.unit}) - ${o.isPaid ? "Lunas" : "Belum"}`,
+              maxChars
+            ).forEach((l) => lines.push({ text: l }));
+          });
+          lines.push({ text: "-".repeat(maxChars), align: "center" });
+          lines.push({ text: `Omzet Lunas : ${formatRupiah(stats.revenue)}` });
+          lines.push({ text: `Belum Bayar : ${formatRupiah(stats.unpaid)}` });
+          lines.push({ text: `GRAND TOTAL : ${formatRupiah(stats.totalAll)}`, bold: true });
+        }
+
+        lines.push({ text: "-".repeat(maxChars), align: "center" });
+        wrapTextLines(receiptSettings.footerNote, maxChars).forEach((l) =>
+          lines.push({ text: l, align: "center" })
+        );
+
+        const lineHeight = 24;
+        const padding = 28;
+        canvas.width = width;
+        canvas.height = padding * 2 + lines.length * lineHeight;
+
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#0f172a";
+
+        lines.forEach((item, idx) => {
+          ctx.font = `${item.bold ? "bold " : ""}15px monospace`;
+          const y = padding + (idx + 1) * lineHeight - 6;
+          if (item.align === "center") {
+            ctx.textAlign = "center";
+            ctx.fillText(item.text, canvas.width / 2, y);
+          } else {
+            ctx.textAlign = "left";
+            ctx.fillText(item.text, padding, y);
+          }
+        });
+
+        const link = document.createElement("a");
+        link.download = `Struk-Laundry-${Date.now()}.png`;
+        link.href = canvas.toDataURL("image/png");
+        link.click();
+      };
+
+      const handleShareWhatsApp = () => {
+        let message = `*${receiptSettings.storeName}*\n${receiptSettings.storeAddress}\n--------------------\n`;
+        let targetPhone = "";
+
+        if (printTarget.type === "single" && activePrintOrder) {
+          targetPhone = (activePrintOrder.phone || "").replace(/[^0-9]/g, "");
+          if (targetPhone.startsWith("0")) targetPhone = "62" + targetPhone.slice(1);
+          message +=
+            `Tanggal: ${activePrintOrder.createdAt}\n` +
+            `Pelanggan: *${activePrintOrder.customerName}*\n` +
+            `Layanan: ${activePrintOrder.serviceName}\n` +
+            `Jumlah: ${activePrintOrder.quantity} ${activePrintOrder.unit} x ${formatRupiah(
+              activePrintOrder.unitPrice
+            )}\n` +
+            `Total: *${formatRupiah(activePrintOrder.total)}*\n` +
+            `Pembayaran: *${activePrintOrder.isPaid ? "LUNAS" : "BELUM BAYAR"}*\n` +
+            `Status Cuci: ${activePrintOrder.isDone ? "Selesai Dicuci" : "Dalam Proses"}\n`;
+        } else {
+          message += `*REKAP PEMBUKUAN LAUNDRY (${sortedTableOrders.length} Order)*\n\n`;
+          sortedTableOrders.forEach((o, i) => {
+            message += `${i + 1}. ${o.customerName} - ${o.serviceName} (${o.quantity}${
+              o.unit
+            }) = ${formatRupiah(o.total)} [${o.isPaid ? "Lunas" : "Belum"}]\n`;
+          });
+          message += `\nOmzet Lunas: ${formatRupiah(stats.revenue)}\nBelum Bayar: ${formatRupiah(
+            stats.unpaid
+          )}\n*Grand Total: ${formatRupiah(stats.totalAll)}*\n`;
+        }
+
+        message += `--------------------\n_${receiptSettings.footerNote}_`;
+        const waUrl = targetPhone
+          ? `https://wa.me/${targetPhone}?text=${encodeURIComponent(message)}`
+          : `https://wa.me/?text=${encodeURIComponent(message)}`;
+        window.open(waUrl, "_blank", "noopener,noreferrer");
+      };
+
+      const handleBluetoothPrint = async () => {
+        if (!navigator.bluetooth) {
+          setBtStatus(
+            "Browser tidak mendukung Web Bluetooth langsung atau halaman tidak dibuka lewat HTTPS. Gunakan tombol Cetak Browser / RawBT."
+          );
+          return;
+        }
+        try {
+          setBtStatus("Mencari printer thermal Bluetooth...");
+          const device = await navigator.bluetooth.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: ["000018f0-0000-1000-8000-00805f9b34fb"],
+          });
+          setBtStatus(`Menghubungkan ke ${device.name || "Printer"}...`);
+          const server = await device.gatt.connect();
+          const service = await server.getPrimaryService("000018f0-0000-1000-8000-00805f9b34fb");
+          const characteristic = await service.getCharacteristic(
+            "00002af1-0000-1000-8000-00805f9b34fb"
+          );
+
+          const maxChars = receiptSettings.paperWidth === "80mm" ? 42 : 30;
+          const out = [];
+          out.push(receiptSettings.storeName.toUpperCase());
+          wrapTextLines(receiptSettings.storeAddress, maxChars).forEach((l) => out.push(l));
+          out.push("-".repeat(maxChars));
+
+          if (printTarget.type === "single" && activePrintOrder) {
+            out.push(`Tgl  : ${activePrintOrder.createdAt}`);
+            wrapTextLines(`Nama : ${activePrintOrder.customerName}`, maxChars).forEach((l) =>
+              out.push(l)
+            );
+            wrapTextLines(activePrintOrder.serviceName, maxChars).forEach((l) => out.push(l));
+            out.push(
+              `${activePrintOrder.quantity}${activePrintOrder.unit} x ${formatRupiah(
+                activePrintOrder.unitPrice
+              )}`
+            );
+            out.push(`TOTAL: ${formatRupiah(activePrintOrder.total)}`);
+            out.push(`Status: ${activePrintOrder.isPaid ? "LUNAS" : "BELUM BAYAR"}`);
+          } else {
+            out.push("REKAP PEMBUKUAN");
+            sortedTableOrders.forEach((o, i) => {
+              wrapTextLines(`${i + 1}. ${o.customerName} ${formatRupiah(o.total)}`, maxChars).forEach(
+                (l) => out.push(l)
+              );
+              wrapTextLines(`${o.serviceName} (${o.quantity}${o.unit})`, maxChars).forEach((l) =>
+                out.push(l)
+              );
+            });
+            out.push("-".repeat(maxChars));
+            out.push(`TOTAL: ${formatRupiah(stats.totalAll)}`);
+          }
+          out.push("-".repeat(maxChars));
+          wrapTextLines(receiptSettings.footerNote, maxChars).forEach((l) => out.push(l));
+          out.push("\n\n\n");
+
+          const encoder = new TextEncoder();
+          const initCmd = new Uint8Array([0x1b, 0x40]);
+          const bodyBytes = encoder.encode(out.join("\n"));
+          const payload = new Uint8Array(initCmd.length + bodyBytes.length);
+          payload.set(initCmd);
+          payload.set(bodyBytes, initCmd.length);
+
+          for (let i = 0; i < payload.length; i += 100) {
+            await characteristic.writeValue(payload.slice(i, i + 100));
+          }
+          setBtStatus("Struk berhasil dikirim ke printer thermal Bluetooth.");
+        } catch (err) {
+          setBtStatus(`Koneksi Bluetooth dibatalkan atau gagal: ${err.message}`);
+        }
+      };
+
+      const navItems = [
+        { id: "kasir", label: "1. Menu Pembukuan" },
+        { id: "rekap", label: `2. Tabel Hasil & Excel (${orders.length})` },
+        { id: "cetak", label: "3. Cetak & Pengaturan Struk" },
+      ];
+
+      return (
+        <div className="min-h-screen bg-slate-950 text-slate-100 pb-16">
+          <header className="border-b border-slate-800 bg-slate-900/95 sticky top-0 z-30 backdrop-blur">
+            <div className="max-w-4xl mx-auto px-4 py-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-base sm:text-lg font-bold text-sky-400">
+                    Kasir & Pembukuan Laundry
+                  </h1>
+                  <p className="text-[11px] sm:text-xs text-slate-400">
+                    Kelola order harian, laporan tabel & cetak struk
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen((prev) => !prev)}
+                  aria-label="Buka Menu"
+                  className="md:hidden rounded-xl border border-slate-700 bg-slate-800 p-2.5 text-slate-200 hover:border-sky-400"
+                >
+                  {mobileMenuOpen ? (
+                    <span className="block w-5 text-center font-bold text-sm">✕</span>
+                  ) : (
+                    <div className="space-y-1 w-5">
+                      <span className="block h-0.5 w-full bg-slate-200"></span>
+                      <span className="block h-0.5 w-full bg-slate-200"></span>
+                      <span className="block h-0.5 w-full bg-slate-200"></span>
+                    </div>
+                  )}
+                </button>
+              </div>
+
+              <nav className="hidden md:grid md:grid-cols-3 gap-2 rounded-xl bg-slate-950 p-1.5 border border-slate-800 mt-3">
+                {navItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`rounded-lg py-2 px-3 text-xs font-bold transition ${
+                      activeTab === item.id
+                        ? "bg-sky-400 text-slate-950 shadow"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </nav>
+
+              {mobileMenuOpen && (
+                <nav className="md:hidden mt-3 space-y-1.5 rounded-xl border border-slate-800 bg-slate-950 p-2">
+                  {navItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full text-left rounded-lg px-3.5 py-2.5 text-xs font-bold transition ${
+                        activeTab === item.id
+                          ? "bg-sky-400 text-slate-950"
+                          : "text-slate-300 hover:bg-slate-900"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </nav>
+              )}
+            </div>
+          </header>
+
+          <main className="max-w-4xl mx-auto px-4 pt-5 space-y-6">
+            <section className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
+                <p className="text-[11px] text-slate-400">Omzet Lunas</p>
+                <p className="text-sm sm:text-base font-bold text-emerald-400 mt-0.5">
+                  {formatRupiah(stats.revenue)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
+                <p className="text-[11px] text-slate-400">Belum Bayar</p>
+                <p className="text-sm sm:text-base font-bold text-rose-400 mt-0.5">
+                  {formatRupiah(stats.unpaid)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
+                <p className="text-[11px] text-slate-400">Dalam Proses</p>
+                <p className="text-sm sm:text-base font-bold text-amber-400 mt-0.5">
+                  {stats.inProgress} Order
+                </p>
+              </div>
+            </section>
+
+            {activeTab === "kasir" && (
+              <>
+                <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
+                  <h2 className="text-base font-semibold text-white mb-3">+ Input Order Baru</h2>
+                  <form onSubmit={handleAddOrder} className="space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">Nama Pelanggan *</label>
+                        <input
+                          type="text"
+                          required
+                          value={customerName}
+                          onChange={(e) => setCustomerName(e.target.value)}
+                          placeholder="Contoh: Ibu Dewi / Pak Andi"
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">
+                          Nomor HP / WhatsApp (Opsional)
+                        </label>
+                        <input
+                          type="tel"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="Contoh: 08123456789"
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-xs text-slate-300">
+                          Jenis Layanan (Bisa pilih lebih dari 1)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setIsServiceModalOpen(true)}
+                          className="text-xs font-semibold text-sky-400 hover:underline"
+                        >
+                          ✏️ Edit Daftar Layanan
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {services.map((srv) => {
+                          const checked = selectedServiceIds.includes(srv.id);
+                          return (
+                            <button
+                              key={srv.id}
+                              type="button"
+                              onClick={() => toggleSelectService(srv.id)}
+                              className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
+                                checked
+                                  ? "border-sky-400 bg-sky-500/15 text-white"
+                                  : "border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <span
+                                  className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] font-bold ${
+                                    checked
+                                      ? "border-sky-400 bg-sky-400 text-slate-950"
+                                      : "border-slate-600 bg-slate-900 text-transparent"
+                                  }`}
+                                >
+                                  ✓
+                                </span>
+                                <span className="text-xs font-semibold">{srv.name}</span>
+                              </div>
+                              <span className="text-xs text-sky-300 font-medium">
+                                {formatRupiah(srv.price)}/{srv.unit}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">
+                          Total Harga Satuan / {activeUnitLabel} (Rp)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={unitPrice}
+                          onChange={(e) => setUnitPrice(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">
+                          Berat / Jumlah ({activeUnitLabel})
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0.1"
+                          required
+                          value={quantity}
+                          onChange={(e) => setQuantity(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1.5">
+                        Status Pembayaran Awal
+                      </label>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setIsPaidInitial(false)}
+                          className={`rounded-xl border py-2.5 text-xs font-semibold transition ${
+                            !isPaidInitial
+                              ? "border-rose-500 bg-rose-500/20 text-rose-300"
+                              : "border-slate-700 bg-slate-950 text-slate-400"
+                          }`}
+                        >
+                          ⏳ Belum Bayar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsPaidInitial(true)}
+                          className={`rounded-xl border py-2.5 text-xs font-semibold transition ${
+                            isPaidInitial
+                              ? "border-emerald-500 bg-emerald-500/20 text-emerald-300"
+                              : "border-slate-700 bg-slate-950 text-slate-400"
+                          }`}
+                        >
+                          ✅ Lunas
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-sky-500/30 bg-sky-950/30 p-3.5 flex items-center justify-between">
+                      <div>
+                        <p className="text-xs text-slate-300">Total Biaya Otomatis</p>
+                        <p className="text-xl font-bold text-white mt-0.5">
+                          {formatRupiah(totalPrice)}
+                        </p>
+                      </div>
+                      <div className="text-right text-xs text-slate-400">
+                        <p>
+                          {quantity || 0} {activeUnitLabel} × {formatRupiah(unitPrice)}
+                        </p>
+                        <p className="text-[11px] text-sky-300 mt-0.5">
+                          {selectedServicesList.map((s) => s.name).join(" + ")}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="w-full rounded-xl bg-sky-400 py-3 text-sm font-bold text-slate-950 hover:bg-sky-300 transition"
+                    >
+                      + Simpan Order Laundry
+                    </button>
+                  </form>
+                </section>
+
+                <section className="space-y-3">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="🔍 Cari nama pelanggan atau nomor HP..."
+                    className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
+                  />
+
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {[
+                      { id: "all", label: "Semua" },
+                      { id: "unpaid", label: "Belum Bayar" },
+                      { id: "processing", label: "Sedang Dicuci" },
+                      { id: "ready", label: "Siap Diambil" },
+                      { id: "pickedup", label: "Sudah Diambil" },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setFilterStatus(tab.id)}
+                        className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                          filterStatus === tab.id
+                            ? "bg-sky-400 text-slate-950 font-semibold"
+                            : "bg-slate-900 text-slate-300 border border-slate-800"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                <section className="space-y-3">
+                  {filteredOrders.length === 0 ? (
+                    <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-8 text-center text-sm text-slate-400">
+                      Belum ada catatan laundry yang sesuai.
+                    </div>
+                  ) : (
+                    filteredOrders.map((order) => (
+                      <article
+                        key={order.id}
+                        className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h3 className="text-base font-bold text-white">{order.customerName}</h3>
+                            <p className="text-xs text-slate-300 mt-0.5">
+                              {order.serviceName} • {order.quantity} {order.unit} ×{" "}
+                              {formatRupiah(order.unitPrice)}
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              Masuk: {order.createdAt} {order.phone ? `• ${order.phone}` : ""}
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-base font-bold text-sky-400">
+                              {formatRupiah(order.total)}
+                            </p>
+                            <span
+                              className={`inline-block mt-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                order.isPaid
+                                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                                  : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                              }`}
+                            >
+                              {order.isPaid ? "Lunas" : "Belum Bayar"}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 text-[11px]">
+                          <span
+                            className={`rounded-md px-2 py-0.5 ${
+                              order.isDone
+                                ? "bg-sky-500/20 text-sky-300"
+                                : "bg-amber-500/20 text-amber-300"
+                            }`}
+                          >
+                            {order.isDone ? "✓ Selesai Dicuci" : "⏳ Masih Proses Cuci"}
+                          </span>
+                          <span
+                            className={`rounded-md px-2 py-0.5 ${
+                              order.isPickedUp
+                                ? "bg-purple-500/20 text-purple-300"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {order.isPickedUp ? "✓ Sudah Diambil" : "• Belum Diambil"}
+                          </span>
+                        </div>
+
+                        {!order.isPaid && (
+                          <p className="text-[11px] text-amber-300/90 bg-amber-950/40 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                            🔒 Tombol Selesai & Diambil terkunci sampai pembayaran ditandai Lunas.
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-3 gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => togglePaid(order.id)}
+                            className={`rounded-xl py-2 px-2 text-xs font-semibold transition ${
+                              order.isPaid
+                                ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                                : "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                            }`}
+                          >
+                            {order.isPaid ? "✓ Sudah Lunas" : "Tandai Lunas"}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={!order.isPaid}
+                            onClick={() => toggleDone(order.id)}
+                            className={`rounded-xl py-2 px-2 text-xs font-semibold transition ${
+                              !order.isPaid
+                                ? "bg-slate-800 text-slate-500 cursor-not-allowed opacity-60"
+                                : order.isDone
+                                ? "border border-sky-500/40 bg-sky-500/15 text-sky-300"
+                                : "bg-sky-400 text-slate-950 hover:bg-sky-300"
+                            }`}
+                          >
+                            {!order.isPaid
+                              ? "🔒 Selesai"
+                              : order.isDone
+                              ? "✓ Selesai"
+                              : "Selesai Cuci"}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={!order.isPaid || !order.isDone}
+                            onClick={() => togglePickedUp(order.id)}
+                            className={`rounded-xl py-2 px-2 text-xs font-semibold transition ${
+                              !order.isPaid || !order.isDone
+                                ? "bg-slate-800 text-slate-500 cursor-not-allowed opacity-60"
+                                : order.isPickedUp
+                                ? "border border-purple-500/40 bg-purple-500/15 text-purple-300"
+                                : "bg-purple-400 text-slate-950 hover:bg-purple-300"
+                            }`}
+                          >
+                            {!order.isPaid || !order.isDone
+                              ? "🔒 Diambil"
+                              : order.isPickedUp
+                              ? "✓ Diambil"
+                              : "Sudah Diambil"}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between border-t border-slate-800/80 pt-2.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditOrderModal(order)}
+                            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-[11px] font-semibold text-sky-300 hover:border-sky-400"
+                          >
+                            ✏️ Edit Layanan / Order
+                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => triggerPrintSingle(order.id)}
+                              className="text-[11px] font-semibold text-amber-300 hover:underline"
+                            >
+                              🖨️ Cetak Struk
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteOrder(order.id)}
+                              className="text-[11px] text-slate-500 hover:text-rose-400"
+                            >
+                              Hapus
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    ))
+                  )}
+                </section>
+              </>
+            )}
+
+            {activeTab === "rekap" && (
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-white">Tabel Hasil Pembukuan</h2>
+                    <p className="text-xs text-slate-400">
+                      Klik judul kolom atau gunakan filter di bawah untuk mengurutkan data
+                    </p>
+                  </div>
+                  <span className="rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1 text-xs text-slate-300">
+                    Menampilkan: {sortedTableOrders.length} / {orders.length} Data
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Urutkan (Sortir)
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        value={sortField}
+                        onChange={(e) => setSortField(e.target.value)}
+                        className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="createdAt">Tanggal Masuk</option>
+                        <option value="customerName">Nama Pelanggan (A-Z)</option>
+                        <option value="serviceName">Jenis Layanan</option>
+                        <option value="quantity">Berat / Jumlah</option>
+                        <option value="total">Total Biaya (Rp)</option>
+                        <option value="isPaid">Status Bayar</option>
+                        <option value="isDone">Status Cuci</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                        className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-sky-300"
+                      >
+                        {sortDir === "asc" ? "↑ A-Z" : "↓ Z-A"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Filter Pembayaran
+                    </label>
+                    <select
+                      value={tableFilterPay}
+                      onChange={(e) => setTableFilterPay(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value="all">Semua Pembayaran</option>
+                      <option value="paid">Hanya Lunas</option>
+                      <option value="unpaid">Hanya Belum Bayar</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Filter Pengerjaan
+                    </label>
+                    <select
+                      value={tableFilterWash}
+                      onChange={(e) => setTableFilterWash(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value="all">Semua Status Cuci</option>
+                      <option value="done">Selesai Dicuci</option>
+                      <option value="process">Masih Proses</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-800 bg-slate-950 text-slate-300">
+                        <th className="py-3 px-3 font-semibold">No</th>
+                        <th
+                          onClick={() => handleSortHeader("createdAt")}
+                          className="py-3 px-3 font-semibold whitespace-nowrap cursor-pointer hover:text-sky-300"
+                        >
+                          Tanggal {sortField === "createdAt" ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
+                        </th>
+                        <th
+                          onClick={() => handleSortHeader("customerName")}
+                          className="py-3 px-3 font-semibold whitespace-nowrap cursor-pointer hover:text-sky-300"
+                        >
+                          Pelanggan{" "}
+                          {sortField === "customerName" ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
+                        </th>
+                        <th
+                          onClick={() => handleSortHeader("serviceName")}
+                          className="py-3 px-3 font-semibold whitespace-nowrap cursor-pointer hover:text-sky-300"
+                        >
+                          Layanan{" "}
+                          {sortField === "serviceName" ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
+                        </th>
+                        <th
+                          onClick={() => handleSortHeader("quantity")}
+                          className="py-3 px-3 font-semibold text-right whitespace-nowrap cursor-pointer hover:text-sky-300"
+                        >
+                          Qty {sortField === "quantity" ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
+                        </th>
+                        <th
+                          onClick={() => handleSortHeader("total")}
+                          className="py-3 px-3 font-semibold text-right whitespace-nowrap cursor-pointer hover:text-sky-300"
+                        >
+                          Total {sortField === "total" ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
+                        </th>
+                        <th
+                          onClick={() => handleSortHeader("isPaid")}
+                          className="py-3 px-3 font-semibold text-center whitespace-nowrap cursor-pointer hover:text-sky-300"
+                        >
+                          Bayar {sortField === "isPaid" ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
+                        </th>
+                        <th
+                          onClick={() => handleSortHeader("isDone")}
+                          className="py-3 px-3 font-semibold text-center whitespace-nowrap cursor-pointer hover:text-sky-300"
+                        >
+                          Cuci {sortField === "isDone" ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
+                        </th>
+                        <th
+                          onClick={() => handleSortHeader("isPickedUp")}
+                          className="py-3 px-3 font-semibold text-center whitespace-nowrap cursor-pointer hover:text-sky-300"
+                        >
+                          Ambil {sortField === "isPickedUp" ? (sortDir === "asc" ? "▲" : "▼") : "⇅"}
+                        </th>
+                        <th className="py-3 px-3 font-semibold text-center whitespace-nowrap">
+                          Cetak Struk
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80">
+                      {sortedTableOrders.length === 0 ? (
+                        <tr>
+                          <td colSpan="10" className="py-8 px-4 text-center text-slate-400">
+                            Belum ada data pembukuan yang sesuai filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        sortedTableOrders.map((o, idx) => (
+                          <tr key={o.id} className="hover:bg-slate-800/40">
+                            <td className="py-2.5 px-3 text-slate-400">{idx + 1}</td>
+                            <td className="py-2.5 px-3 text-slate-300 whitespace-nowrap">
+                              {o.createdAt}
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-white whitespace-nowrap">
+                              {o.customerName}
+                              {o.phone && (
+                                <span className="block text-[10px] font-normal text-slate-400">
+                                  {o.phone}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-300">{o.serviceName}</td>
+                            <td className="py-2.5 px-3 text-right text-slate-300 whitespace-nowrap">
+                              {o.quantity} {o.unit}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-sky-400 whitespace-nowrap">
+                              {formatRupiah(o.total)}
+                            </td>
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  o.isPaid
+                                    ? "bg-emerald-500/20 text-emerald-300"
+                                    : "bg-rose-500/20 text-rose-300"
+                                }`}
+                              >
+                                {o.isPaid ? "Lunas" : "Belum"}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  o.isDone
+                                    ? "bg-sky-500/20 text-sky-300"
+                                    : "bg-amber-500/20 text-amber-300"
+                                }`}
+                              >
+                                {o.isDone ? "Selesai" : "Proses"}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  o.isPickedUp
+                                    ? "bg-purple-500/20 text-purple-300"
+                                    : "bg-slate-800 text-slate-400"
+                                }`}
+                              >
+                                {o.isPickedUp ? "Diambil" : "Belum"}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => triggerPrintSingle(o.id)}
+                                className="rounded-lg bg-amber-400/20 border border-amber-400/40 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-400 hover:text-slate-950 transition"
+                              >
+                                🖨️ Struk
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                    {sortedTableOrders.length > 0 && (
+                      <tfoot>
+                        <tr className="border-t border-slate-700 bg-slate-950/90 font-bold">
+                          <td colSpan="5" className="py-3 px-3 text-right text-slate-300">
+                            Total Keseluruhan:
+                          </td>
+                          <td className="py-3 px-3 text-right text-emerald-400 whitespace-nowrap">
+                            {formatRupiah(stats.totalAll)}
+                          </td>
+                          <td colSpan="4" className="py-3 px-3 text-[11px] font-normal text-slate-400">
+                            Lunas: {formatRupiah(stats.revenue)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={triggerPrintAll}
+                    className="w-full rounded-xl bg-amber-400 py-3.5 px-4 text-sm font-bold text-slate-950 hover:bg-amber-300 transition flex items-center justify-center gap-2 shadow-lg"
+                  >
+                    <span>🖨️ Cetak Struk Seluruh Tabel</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportExcel}
+                    className="w-full rounded-xl bg-emerald-500 py-3.5 px-4 text-sm font-bold text-slate-950 hover:bg-emerald-400 transition flex items-center justify-center gap-2 shadow-lg"
+                  >
+                    <span>📊 Convert & Download ke Excel (.xls)</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {activeTab === "cetak" && (
+              <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
+                    <h2 className="text-base font-bold text-white">Pengaturan Header & Kaki Struk</h2>
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">Nama Toko / Laundry</label>
+                      <input
+                        type="text"
+                        value={receiptSettings.storeName}
+                        onChange={(e) =>
+                          setReceiptSettings({ ...receiptSettings, storeName: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">Alamat & Kontak</label>
+                      <input
+                        type="text"
+                        value={receiptSettings.storeAddress}
+                        onChange={(e) =>
+                          setReceiptSettings({ ...receiptSettings, storeAddress: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">Catatan Kaki Struk</label>
+                      <textarea
+                        rows="2"
+                        value={receiptSettings.footerNote}
+                        onChange={(e) =>
+                          setReceiptSettings({ ...receiptSettings, footerNote: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">Lebar Kertas Struk</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {["58mm", "80mm"].map((size) => (
+                          <button
+                            key={size}
+                            type="button"
+                            onClick={() =>
+                              setReceiptSettings({ ...receiptSettings, paperWidth: size })
+                            }
+                            className={`rounded-lg border py-1.5 text-xs font-semibold ${
+                              receiptSettings.paperWidth === size
+                                ? "border-sky-400 bg-sky-400/20 text-sky-300"
+                                : "border-slate-700 bg-slate-950 text-slate-400"
+                            }`}
+                          >
+                            Kertas {size}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
+                    <h3 className="text-sm font-bold text-white">Pilih Data Struk</h3>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPrintTarget({ type: "all", orderId: null })}
+                        className={`rounded-xl border py-2 text-xs font-semibold ${
+                          printTarget.type === "all"
+                            ? "border-amber-400 bg-amber-400/20 text-amber-300"
+                            : "border-slate-700 bg-slate-950 text-slate-400"
+                        }`}
+                      >
+                        Seluruh Tabel ({sortedTableOrders.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrintTarget({
+                            type: "single",
+                            orderId: orders[0]?.id || null,
+                          })
+                        }
+                        className={`rounded-xl border py-2 text-xs font-semibold ${
+                          printTarget.type === "single"
+                            ? "border-sky-400 bg-sky-400/20 text-sky-300"
+                            : "border-slate-700 bg-slate-950 text-slate-400"
+                        }`}
+                      >
+                        Struk Per Pelanggan
+                      </button>
+                    </div>
+
+                    {printTarget.type === "single" && (
+                      <select
+                        value={printTarget.orderId || ""}
+                        onChange={(e) =>
+                          setPrintTarget({ type: "single", orderId: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                      >
+                        {orders.length === 0 ? (
+                          <option value="">Belum ada data order</option>
+                        ) : (
+                          orders.map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {o.customerName} - {formatRupiah(o.total)} ({o.createdAt})
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 flex justify-center">
+                    <div
+                      id="printable-receipt-area"
+                      ref={receiptCardRef}
+                      className={`bg-white text-slate-900 rounded-xl p-4 shadow-xl font-mono text-xs ${
+                        receiptSettings.paperWidth === "80mm" ? "w-full max-w-[360px]" : "w-full max-w-[280px]"
+                      }`}
+                    >
+                      <div className="text-center border-b border-dashed border-slate-400 pb-2.5 space-y-1">
+                        <p className="font-bold text-sm break-words whitespace-normal">
+                          {receiptSettings.storeName}
+                        </p>
+                        <p className="text-[11px] text-slate-600 break-words whitespace-normal leading-snug">
+                          {receiptSettings.storeAddress}
+                        </p>
+                      </div>
+
+                      {printTarget.type === "single" && activePrintOrder ? (
+                        <div className="py-2.5 space-y-1.5 border-b border-dashed border-slate-400">
+                          <div className="flex justify-between gap-2 text-[11px]">
+                            <span className="text-slate-600">Tanggal</span>
+                            <span className="text-right break-words whitespace-normal">
+                              {activePrintOrder.createdAt}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2 text-[11px]">
+                            <span className="text-slate-600">Pelanggan</span>
+                            <span className="font-bold text-right break-words whitespace-normal">
+                              {activePrintOrder.customerName}
+                            </span>
+                          </div>
+                          {activePrintOrder.phone && (
+                            <div className="flex justify-between gap-2 text-[11px]">
+                              <span className="text-slate-600">No. HP</span>
+                              <span>{activePrintOrder.phone}</span>
+                            </div>
+                          )}
+                          <div className="border-t border-dashed border-slate-300 pt-1.5 mt-1.5">
+                            <p className="font-bold break-words whitespace-normal leading-snug">
+                              {activePrintOrder.serviceName}
+                            </p>
+                            <div className="flex justify-between text-[11px] mt-0.5">
+                              <span>
+                                {activePrintOrder.quantity} {activePrintOrder.unit} ×{" "}
+                                {formatRupiah(activePrintOrder.unitPrice)}
+                              </span>
+                              <span className="font-bold">
+                                {formatRupiah(activePrintOrder.total)}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="border-t border-dashed border-slate-300 pt-1.5 flex justify-between font-bold text-xs">
+                            <span>TOTAL</span>
+                            <span>{formatRupiah(activePrintOrder.total)}</span>
+                          </div>
+                          <div className="flex justify-between text-[11px]">
+                            <span>Pembayaran</span>
+                            <span className="font-bold">
+                              {activePrintOrder.isPaid ? "LUNAS" : "BELUM BAYAR"}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[11px]">
+                            <span>Status Cuci</span>
+                            <span>
+                              {activePrintOrder.isDone ? "Selesai Dicuci" : "Proses Cuci"}
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="py-2.5 space-y-2 border-b border-dashed border-slate-400">
+                          <div className="text-center">
+                            <p className="font-bold text-[11px]">REKAP TABEL PEMBUKUAN</p>
+                            <p className="text-[10px] text-slate-600">
+                              {sortedTableOrders.length} Order Tercatat
+                            </p>
+                          </div>
+                          <div className="space-y-2 border-t border-dashed border-slate-300 pt-2">
+                            {sortedTableOrders.map((o, idx) => (
+                              <div key={o.id} className="space-y-0.5 text-[11px]">
+                                <div className="flex justify-between items-start gap-2 font-bold">
+                                  <span className="break-words whitespace-normal leading-snug">
+                                    {idx + 1}. {o.customerName}
+                                  </span>
+                                  <span className="shrink-0">{formatRupiah(o.total)}</span>
+                                </div>
+                                <div className="flex justify-between items-start gap-2 text-slate-600">
+                                  <span className="break-words whitespace-normal leading-snug flex-1">
+                                    {o.serviceName} ({o.quantity}
+                                    {o.unit})
+                                  </span>
+                                  <span className="shrink-0 font-semibold text-slate-800">
+                                    {o.isPaid ? "Lunas" : "Belum"}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="border-t border-dashed border-slate-300 pt-1.5 space-y-0.5 text-[11px]">
+                            <div className="flex justify-between">
+                              <span>Omzet Lunas</span>
+                              <span>{formatRupiah(stats.revenue)}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Belum Bayar</span>
+                              <span>{formatRupiah(stats.unpaid)}</span>
+                            </div>
+                            <div className="flex justify-between font-bold text-xs pt-0.5">
+                              <span>GRAND TOTAL</span>
+                              <span>{formatRupiah(stats.totalAll)}</span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="pt-2.5 text-center text-[10px] text-slate-600 break-words whitespace-normal leading-snug">
+                        {receiptSettings.footerNote}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="w-full rounded-xl bg-sky-400 py-3 px-4 text-xs font-bold text-slate-950 hover:bg-sky-300 transition"
+                    >
+                      🖨️ Cetak Struk / Simpan PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadReceiptPng}
+                      className="w-full rounded-xl border border-emerald-500/40 bg-emerald-950/50 py-3 px-4 text-xs font-bold text-emerald-300 hover:bg-emerald-900/50 transition"
+                    >
+                      🖼️ Download Gambar Struk (.png)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleShareWhatsApp}
+                      className="w-full rounded-xl bg-emerald-500 py-3 px-4 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition"
+                    >
+                      💬 Kirim Struk ke WhatsApp
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBluetoothPrint}
+                      className="w-full rounded-xl border border-amber-500/40 bg-amber-950/40 py-3 px-4 text-xs font-bold text-amber-300 hover:bg-amber-900/40 transition"
+                    >
+                      📶 Hubungkan & Cetak Printer Bluetooth
+                    </button>
+                    {btStatus && (
+                      <p className="text-[11px] text-amber-300 bg-slate-950 border border-slate-800 rounded-lg p-2.5">
+                        {btStatus}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </section>
+            )}
+          </main>
+
+          {isServiceModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+              <div className="w-full max-w-md max-h-[85vh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <h3 className="text-base font-bold text-white">Kelola Daftar Layanan</h3>
+                  <button
+                    type="button"
+                    onClick={() => setIsServiceModalOpen(false)}
+                    className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-300"
+                  >
+                    Tutup ✕
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {services.map((srv) => (
+                    <div
+                      key={srv.id}
+                      className="rounded-xl border border-slate-800 bg-slate-950 p-3 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={srv.name}
+                          onChange={(e) => handleUpdateService(srv.id, "name", e.target.value)}
+                          className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteService(srv.id)}
+                          className="rounded-lg bg-rose-500/20 px-2.5 py-1.5 text-xs text-rose-300"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="number"
+                          value={srv.price}
+                          onChange={(e) => handleUpdateService(srv.id, "price", e.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                        />
+                        <select
+                          value={srv.unit}
+                          onChange={(e) => handleUpdateService(srv.id, "unit", e.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                        >
+                          <option value="kg">per kg</option>
+                          <option value="pcs">per pcs</option>
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <form onSubmit={handleAddService} className="border-t border-slate-800 pt-3 space-y-2.5">
+                  <p className="text-xs font-semibold text-sky-400">+ Tambah Layanan Baru</p>
+                  <input
+                    type="text"
+                    placeholder="Nama layanan (misal: Cuci Sepatu)"
+                    value={newServiceName}
+                    onChange={(e) => setNewServiceName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      placeholder="Harga (Rp)"
+                      value={newServicePrice}
+                      onChange={(e) => setNewServicePrice(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                    />
+                    <select
+                      value={newServiceUnit}
+                      onChange={(e) => setNewServiceUnit(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                    >
+                      <option value="kg">per kg</option>
+                      <option value="pcs">per pcs</option>
+                    </select>
+                  </div>
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg bg-sky-400 py-2 text-xs font-bold text-slate-950"
+                  >
+                    Tambah ke Daftar
+                  </button>
+                </form>
+
+                <div className="flex justify-between items-center border-t border-slate-800 pt-3">
+                  <button
+                    type="button"
+                    onClick={handleResetServices}
+                    className="text-xs text-slate-400 hover:text-amber-300"
+                  >
+                    Reset Default
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsServiceModalOpen(false)}
+                    className="rounded-lg bg-emerald-400 px-4 py-1.5 text-xs font-bold text-slate-950"
+                  >
+                    Selesai
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {editingOrder && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+              <form
+                onSubmit={saveEditedOrder}
+                className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 space-y-3.5"
+              >
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <h3 className="text-base font-bold text-white">Edit Layanan & Data Order</h3>
+                  <button
+                    type="button"
+                    onClick={() => setEditingOrder(null)}
+                    className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-300"
+                  >
+                    Tutup ✕
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Nama Pelanggan</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingOrder.customerName}
+                    onChange={(e) =>
+                      setEditingOrder({ ...editingOrder, customerName: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Nomor HP / WhatsApp</label>
+                  <input
+                    type="tel"
+                    value={editingOrder.phone || ""}
+                    onChange={(e) => setEditingOrder({ ...editingOrder, phone: e.target.value })}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">
+                    Tambah / Ubah Pilihan Layanan
+                  </label>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {services.map((srv) => {
+                      const active = editingOrder.serviceIds?.includes(srv.id);
+                      return (
+                        <button
+                          key={srv.id}
+                          type="button"
+                          onClick={() => toggleEditOrderService(srv)}
+                          className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
+                            active
+                              ? "border-sky-400 bg-sky-500/20 text-white"
+                              : "border-slate-800 bg-slate-950 text-slate-400"
+                          }`}
+                        >
+                          <span>
+                            {active ? "✓ " : "+ "}
+                            {srv.name}
+                          </span>
+                          <span>
+                            {formatRupiah(srv.price)}/{srv.unit}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">
+                    Nama Layanan di Nota (bisa diedit manual)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingOrder.serviceName}
+                    onChange={(e) =>
+                      setEditingOrder({ ...editingOrder, serviceName: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Harga Satuan (Rp)</label>
+                    <input
+                      type="number"
+                      value={editingOrder.unitPrice}
+                      onChange={(e) =>
+                        setEditingOrder({ ...editingOrder, unitPrice: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">
+                      Berat / Jumlah ({editingOrder.unit})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editingOrder.quantity}
+                      onChange={(e) =>
+                        setEditingOrder({ ...editingOrder, quantity: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 flex justify-between items-center">
+                  <span className="text-xs text-slate-400">Total Setelah Edit:</span>
+                  <span className="text-base font-bold text-sky-400">
+                    {formatRupiah(
+                      Math.round(
+                        (Number(editingOrder.unitPrice) || 0) *
+                          (Number(editingOrder.quantity) || 0)
+                      )
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingOrder(null)}
+                    className="rounded-lg bg-slate-800 px-4 py-2 text-xs text-slate-300"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-sky-400 px-4 py-2 text-xs font-bold text-slate-950"
+                  >
+                    Simpan Perubahan
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<LaundryApp />);
+  </script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "appId": "com.teds13.kasirlaundry",
+  "appName": "Kasir Laundry",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}
